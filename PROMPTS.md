@@ -109,3 +109,73 @@ Use a simple fast stack (recommended: Node.js + Express + SQLite + vanilla HTML/
 
 Start by creating PROMPTS.md (log this prompt), then DESIGN.md and ASSUMPTIONS.md, commit them, and only then write application code.
 ```
+
+## Entry 2
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+there is some issues in the terminal and push the changes directly to the github without errors
+```
+
+## Entry 3
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+ok
+```
+
+## Entry 4
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+i have to complete it by 4:15 pm
+```
+
+## Entry 5
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+how long does it take
+```
+
+## Entry 6
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+should i manually delete the readme?
+```
+
+## Entry 7
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+ok
+```
+
+## Entry 8
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+hurry up
+```
