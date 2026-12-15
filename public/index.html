@@ -21,17 +21,14 @@
       <input id="pinInput" type="password" placeholder="PIN (1111/3333/4444)" aria-label="PIN" />
       <button id="loginBtn">Sign in</button>
       <button id="logoutBtn" class="secondary">Sign out</button>
-      <button id="themeToggleBtn" class="secondary small theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">🌙 Dark</button>
+      <button id="themeToggleBtn" class="secondary theme-toggle" type="button" aria-label="Switch to dark mode" title="Switch to dark mode">🌙 Dark</button>
     </div>
   </header>
 
   <main class="layout">
     <section class="panel scan-panel">
       <div class="feature-heading scan-heading">
-        <div>
-          <span class="step-chip">01</span>
-          <h2>Scan / Type (code + Enter)</h2>
-        </div>
+        <h2><span class="step-chip">01</span>Scan / Type (code + Enter)</h2>
         <div class="legend" aria-label="Status colour legend">
           <span><i class="dot green"></i> OK</span>
           <span><i class="dot amber"></i> Warning</span>
@@ -73,7 +70,7 @@
     </section>
 
     <section class="panel">
-      <h2>Compliance & Shift Alerts</h2>
+      <h2><span class="step-chip">02</span>Compliance &amp; Shift Alerts</h2>
       <div class="cards" id="alertCards"></div>
       <div class="split">
         <div>
@@ -113,14 +110,14 @@
     </section>
 
     <section class="panel">
-      <h2>Inventory</h2>
+      <h2><span class="step-chip">03</span>Inventory</h2>
       <div id="itemsTable" class="table-wrap"></div>
     </section>
 
     <section class="panel">
       <div class="feature-heading">
         <div>
-          <h2>Audit Trail (append-only) / Undo</h2>
+          <h2><span class="step-chip">04</span>Audit Trail (append-only) / Undo</h2>
           <p class="muted">Undo creates a compensating REVERSAL event. Original record remains visible. Reason required.</p>
         </div>
         <div class="audit-actions">

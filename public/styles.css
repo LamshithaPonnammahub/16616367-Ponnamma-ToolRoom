@@ -188,12 +188,13 @@ body {
 .muted { color: var(--muted); font-size: 13px; }
 
 .scan-panel {
-  border-left: 4px solid var(--blue);
+  box-shadow: inset 4px 0 0 var(--blue), var(--shadow);
   background: var(--scan-bg);
 }
 
 .scan-heading { align-items: center; }
-.scan-heading h2 { display: inline-block; margin-left: 8px; }
+
+.panel h2 .step-chip { margin-right: 9px; }
 
 .step-chip {
   display: inline-grid;
