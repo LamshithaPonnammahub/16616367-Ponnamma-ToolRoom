@@ -1,73 +1,114 @@
 # DECISIONS — Tool Room Gauge & Cutting-Tool Manager
 
+This file is the honest record of what shipped, where I bent the brief, and what I changed my mind about.
+
 ## Top summary
 
 ### What works
-- Scan-first single-page UI with one always-focused input (code + Enter) and manual typing fallback.
-- Code normalization resolves item ID/serial and badge in mixed formats (`G-001`, `g001`, `VC2231`, `mm 0412`, `B-0101`). Name lookup returns exact operator matches and requires selecting a badge before issue.
-- PIN sign-in for keeper/supervisor/quality (Lakshmi/Ramesh/Devraj). Operators are badge-only (no operator login).
-- Gauge issue hard-blocks expired calibration (G-001 blocked), inactive operators, unavailable/sent-for-calibration items, and reservation conflicts. Blocked attempts are recorded in the append-only movement log.
-- Cutting-tool issue enforces stock check, records job/actor, and warns on low/at-min stock.
-- Gauge return supports intact/damaged/sent-for-calibration. Cutting-tool return supports partial disposition split (good / worn-scrapped / consumed) and keeps remaining quantity outstanding.
-- Tamper-proof audit: movements are append-only; undo creates a `REVERSAL` event referencing the original (reason + actor + timestamp). Original remains visible.
-- Double-issue protection: SQLite transaction (`BEGIN IMMEDIATE`) + conditional atomic update (`status='available'` / stock check) + custody uniqueness; duplicate nonce window (10s) absorbs double Enter.
-- Compliance dashboard: expired gauges, due-within-7-days, expired-while-out, issued-to-inactive/issued-after-exit anomalies, reservations, low stock, blocked attempts, still-out list.
-- Impact trace for a gauge shows movement history and jobs touched (`/api/impact/:itemId` and UI “Impact” button).
-- Local SQLite persistence (`data/toolroom.db`, WAL). Seed data loads only when DB is empty.
+
+- The scan box accepts item IDs, serials, badges, jobs and typed names in mixed formats. `G-001`, `g001`, `VC2231` and `mm 0412` all resolve.
+- Staff sign in with PINs; operators stay badge-only. Ramesh and Devraj can run the window when Lakshmi is away.
+- Gauge issue blocks expired calibration, inactive operators, unavailable items and reservation conflicts. Blocked tries are written to the audit log.
+- Cutting-tool issue checks stock and warns at the minimum. Returns split into good, worn/scrapped and consumed, with the rest still outstanding.
+- Undo appends a reversal event; the original row is never touched.
+- Two quick submits or two tabs cannot double-issue the same gauge. The check lives in the database transaction, not just the UI.
+- The dashboard shows expired, due-soon, expired-while-out, inactive-holder, after-exit, reservations, low stock, blocked attempts and still-out items.
+- Impact trace shows every movement and job a gauge touched.
+- Audit rows are hash-chained. The UI can verify the chain and export the full log as CSV.
+- Reservations can be created and cancelled from the dashboard; conflicts are blocked by default.
+- Shift-end still-out data can be downloaded as CSV.
+- SQLite persistence survives restarts.
 
 ### What partly works
-- Reservation handling blocks conflicting/next-shift reservations by default. Supervisor/keeper override is supported in API (`overrideReservation` + `overrideReason`) but not exposed as a UI button.
-- “Forgotten badge / typed name” works via scan box name lookup, but only for name matches; no fuzzy operator search UI beyond matches list.
-- Shift-end “back or explained” is represented by the Still Out / Anomalies dashboard table (no separate printable report/export).
-- Auth is simple in-memory session token (adequate for LAN single-PC demo, not production auth).
+
+- Reservation override exists in the API for keeper/supervisor with a reason, but there is no dedicated UI button. Normal UI flow is create/cancel.
+- Name lookup is exact/substring matching only. There is no fuzzy search screen.
+- The still-out CSV is a practical hand-off, not a polished formal report.
+- PIN sessions are in-memory tokens. Good enough for a LAN demo, not a production auth system.
 
 ### What I did not do
-- Docker Compose file (optional; not included because not tested in this environment). Run steps use local Python.
-- Full admin screens for users/items/reservations.
-- Reservation create/edit UI (seeded reservations are visible).
-- Automated test suite beyond manual smoke checks.
-- MES/ERP integration; impact trace uses local movement history only.
+
+- No Docker Compose file. Docker was optional and the tested path is local Python.
+- No admin screens for users, items or job creation.
+- No editing of an existing reservation window. Cancel and create again.
+- No automated test suite. I used manual API smoke checks and repeatable scripts during development.
+- No MES or ERP integration. Impact trace is local audit data only.
+- No API key, cloud service or runtime AI call, because the brief forbids them.
 
 ## ADRs
 
-### ADR-001 — Calibration boundary and expired-gauge policy
-- **Decision:** Block gauge issue when `calibrated_until < today` (IST). Treat `calibrated_until` as valid through end of that IST day. On 2026-11-10, G-003 (2026-11-10) is valid but flagged DUE TODAY; G-001 (2026-11-08) is expired and blocked.
-- **Alternatives:** Allow issue with warning/override; treat due date as expired at 00:00.
-- **Why:** Devraj’s hard non-conformance requirement wins over Lakshmi’s convenience. End-of-day validity avoids blocking same-day legitimate use while still flagging due-today risk.
-- **Revisit if:** Quality policy defines exact expiry timestamp or allows controlled supervisor override with documented risk acceptance.
+### ADR-001 — Calibration boundary and expired gauges
 
-### ADR-002 — Append-only audit and undo as reversal
-- **Decision:** Never update/delete `movements`. Undo creates a new `REVERSAL` movement with `reversal_of_id`, reason, actor, timestamp and applies compensating state in the same transaction.
-- **Alternatives:** Delete erroneous row; mark row edited.
-- **Why:** Satisfies tamper-proof audit requirement and preserves evidence of both the mistake and correction.
-- **Revisit if:** Regulators require cryptographic signing/hash chaining of audit records.
+- **Decision:** Block issue when `calibrated_until < today` in IST. Treat the due date as valid through the end of that day. On 2026-11-10, G-003 is valid and due today; G-001 is expired and blocked.
+- **Alternatives:** Let Lakshmi override after visual inspection; treat the due date as expired from 00:00.
+- **Why:** Devraj's non-conformance rule wins. End-of-day validity avoids blocking legitimate same-day work but still flags the risk.
+- **Revisit if:** Quality defines a precise expiry time or approves a controlled, audited override path.
 
-### ADR-003 — Concurrency control for double issue
-- **Decision:** Use SQLite `BEGIN IMMEDIATE` transaction, conditional `UPDATE ... WHERE status='available'` for gauges, conditional stock decrement for tools, UNIQUE gauge custody, and a 10-second nonce guard.
-- **Alternatives:** App-level in-memory lock only; optimistic UI-only disable.
-- **Why:** Handles two tabs/double scanner trigger across requests; DB remains the source of truth even if UI is bypassed.
-- **Revisit if:** Moving to multi-process DB server (then use DB-native locking/serializable isolation).
+### ADR-002 — Append-only audit and undo
 
-### ADR-004 — Reservation conflict behavior
-- **Decision:** Block issue when reservation is active or starts within 24 hours for a different operator (conservative next-shift protection). Record blocked attempt. Allow keeper/supervisor override only via explicit API fields with reason (not exposed in UI).
-- **Alternatives:** Warn only; hard block only during active window.
-- **Why:** Balances Ramesh’s “reserve for first-piece” need against shift-window speed; conservative default prevents accidental takeover.
-- **Revisit if:** Real operation needs same-day reassignment workflow with supervisor approval UI.
+- **Decision:** Never update or delete movement rows. Undo appends a `REVERSAL` row with `reversal_of_id`, reason, actor and timestamp, and applies the compensating state change in the same transaction.
+- **Alternatives:** Delete the mistaken row; add an "edited" flag to it.
+- **Why:** Auditors need evidence of both the mistake and the correction. Silent edits destroy that evidence.
+- **Revisit if:** A regulator requires external signing or notarised timestamps. The local hash chain is a first layer, not a notary.
 
-### ADR-005 — Stack pivot to Python stdlib
-- **Decision:** Implement backend in Python 3 stdlib (`http.server` + `sqlite3`) with vanilla HTML/CSS/JS frontend.
-- **Alternatives:** Node.js + Express + better-sqlite3 (recommended in prompt).
-- **Why:** Node was available, but `better-sqlite3` native module crashed on this Windows machine during startup (`node src/server.js` exited `-1073741819`; `require('better-sqlite3')` also crashed). Python stdlib had working `sqlite3` and no native package install risk, keeping the solution runnable.
-- **Revisit if:** Deploying into a Node-standard environment; porting back to Express is straightforward because API/UI contract is simple.
+### ADR-003 — Concurrency and double issue
 
-### ADR-006 — Handling historical anomalies (G-001, G-003)
-- **Decision:** Do not rewrite seeded/history records. Surface anomalies in dashboard: G-001 as expired-while-out with impact trace; G-003 as issued-to-inactive and issued-after-exit.
-- **Alternatives:** Auto-fix data (return G-003, clear G-001 issue).
-- **Why:** Tamper-proof audit and real-world reconciliation require visible evidence; fixes must be explicit user actions.
-- **Revisit if:** A supervised “reconciliation event” workflow is added (still append-only).
+- **Decision:** Use `BEGIN IMMEDIATE`, conditional status/stock updates, unique gauge custody and a 10-second nonce guard.
+- **Alternatives:** UI-only disable; in-memory lock without database checks.
+- **Why:** A second tab or double scanner trigger must fail even if it bypasses the UI. SQLite remains the source of truth.
+- **Revisit if:** The app moves to a multi-process database server with different isolation semantics.
+
+### ADR-004 — Reservation behaviour
+
+- **Decision:** Block issue when a reservation for another operator is active or starts within 24 hours. Allow keeper/supervisor override through the API with a required reason. Show create/cancel in the UI.
+- **Alternatives:** Warn only; block only during the exact active window.
+- **Why:** Ramesh's reserved first-piece gauge should not be taken by someone else. The conservative window is cheap compared with a missed inspection.
+- **Revisit if:** Real shifts need same-day reassignment with an approval screen.
+
+### ADR-005 — Stack pivot to Python standard library
+
+- **Decision:** Build the working app on Python 3 stdlib (`http.server` + `sqlite3`) with plain HTML/CSS/JS.
+- **Alternatives:** Node.js + Express + `better-sqlite3`, as recommended in the brief.
+- **Why:** Node was available, but the native SQLite module crashed on this Windows machine. Python had a working `sqlite3` module and no install risk, so the app actually runs.
+- **Revisit if:** Deploying into a Node-standard environment. The API and UI contract is small enough to port back.
+
+### ADR-006 — Historical anomalies stay visible
+
+- **Decision:** Do not repair seeded history automatically. Surface G-001 as expired-while-out and G-003 as inactive/after-exit with an impact trace.
+- **Alternatives:** Auto-return the gauges or clear the old custody rows.
+- **Why:** Tamper-proof audit means evidence comes first. Fixes must be explicit user actions.
+- **Revisit if:** A supervised reconciliation workflow is added, still using append-only events.
+
+### ADR-007 — Audit hash chain and exports
+
+- **Decision:** Add `prev_hash` and `entry_hash` to each movement, verify the chain on request, and export audit and still-out data as CSV.
+- **Alternatives:** Treat the append-only table alone as enough; keep reports inside the UI only.
+- **Why:** Append-only prevents casual edits, but a hash chain makes tampering visible. CSV gives quality and supervision something they can keep outside the browser.
+- **Revisit if:** Rows need digital signatures or the audit store moves to an external append-only service.
+
+### ADR-008 — No API key anywhere
+
+- **Decision:** Do not add an API key, `.env` secret or AI service credential to the repo or UI.
+- **Alternatives:** Add a generic "AI insights" feature backed by an external API key.
+- **Why:** The brief requires LAN-only operation with no cloud or runtime AI calls. A key would be unused and would weaken the compliance story.
+- **Revisit if:** The product owner changes the brief and explicitly approves an external service with a documented data policy.
 
 ## Where the AI was wrong and how I caught it
-1. **Picked Node + better-sqlite3 first, but it was not runnable here.** The native module crashed with an access violation on this Windows machine (`node src/server.js` exited `-1073741819`; `require('better-sqlite3')` also crashed). I caught it by running a minimal import test before building further and pivoted to Python stdlib + sqlite3, then re-verified with smoke tests.
-2. **Missed a Python import (`parse_qs`) in the HTTP handler.** The first smoke test hit `NameError: name 'parse_qs' is not defined` when calling `/api/movements?limit=...`. I caught it from the server traceback, added the import, restarted, and reran the checks.
-3. **Initial smoke script used shell heredoc syntax that PowerShell rejected.** I caught the PowerShell parser error immediately and rewrote the smoke check as a Python script file invoked by `python _smoke2.py`.
-4. **Risk I actively guarded against (not a failure):** an undo implementation that deletes/edits rows would violate the brief. I designed undo as a compensating `REVERSAL` row and verified by test that the original movement still exists after undo.
+
+1. **I chose Node + `better-sqlite3` first and it was not runnable here.** The native module crashed with an access violation on this Windows machine. I caught it with a minimal `require` test before building further, then moved to Python stdlib and re-ran the smoke checks.
+
+2. **I missed the `parse_qs` import in the HTTP handler.** The first movements-list test raised `NameError: name 'parse_qs' is not defined`. I caught it from the server traceback, added the import, restarted and verified the endpoint again.
+
+3. **I used shell heredoc syntax in PowerShell.** PowerShell rejected it with parser errors. I caught it immediately, switched to writing script files with the file tool, and ran them with `python`.
+
+4. **I left stale design text after the stack pivot.** `DESIGN.md` still described Node/Express for a while. I caught it during the final documentation audit and rewrote it to describe the Python implementation that actually runs.
+
+5. **The rebase conflict fix left a stray conflict marker in `README.md`.** The file ended with `>>>>>>> 80be31f`. I caught it by reading the whole file before finalising and replaced it with a clean README.
+
+6. **My reservation smoke test used the inactive operator B-0103.** The API correctly refused it with "Reservation requires an active operator/badge". I caught that from the test output and reran with active badge B-0101, which also confirmed the conflict block and cancellation path.
+
+7. **Risk I guarded against rather than got wrong:** undo could easily have been implemented as a row edit or delete. I designed it as a compensating reversal row and verified that the original movement still appears after undo.
+
+## Before submission
+
+The brief asks for a short typed reflection in the candidate's own words. I have not written that section here on purpose; it needs to be your own summary of what worked, what did not, and what you would improve.

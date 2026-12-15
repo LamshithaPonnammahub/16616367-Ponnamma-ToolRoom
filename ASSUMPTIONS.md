@@ -1,33 +1,59 @@
 # ASSUMPTIONS — Tool Room Gauge & Cutting-Tool Manager
 
-These assumptions resolve gaps/conflicts in the brief. They are explicit so they can be challenged.
+The brief leaves a few gaps. These are the calls I made so the app behaves consistently. They are written down so they can be challenged rather than discovered by accident.
 
-## A. Policy / conflict assumptions
-1. **Expired-gauge conflict (Lakshmi vs Devraj):** Devraj wins. An expired or calibration-invalid gauge is a **hard non-conformance** and MUST NOT be issued. The system blocks issuance and logs a `BLOCKED_ISSUE` event. No manual override in this 90-minute slice.
-2. **Calibration boundary:** `calibrated_until` means the gauge is valid through the **end of that calendar day in IST** (23:59:59.999+05:30). Rationale: "due today" should not block same-day work unless explicitly expired. Therefore on today=2026-11-10 (IST): G-003 (`2026-11-10`) is **valid/issuable today** but flagged **DUE TODAY**; G-001 (`2026-11-08`) is expired; G-004 (`2026-11-11`) is due in 1 day.
-3. **Due-for-calibration window:** "within 7 days" means calibrated_until is within [today, today+7 days] inclusive (IST), i.e. due today through 2026-11-17.
-4. **Expired-while-out:** A gauge that was valid at issue but later passed calibration due date remains physically out but becomes an `EXPIRED_WHILE_OUT` compliance anomaly. It is not auto-returned; it must be returned/reconciled. All jobs it touched are shown in impact trace.
-5. **Issued to inactive operator / after exit:** Existing history is never rewritten. G-003 (issued 2026-11-04 to Karthik who left 2026-10-10) is surfaced as both `ISSUED_AFTER_OPERATOR_EXIT` and `CURRENTLY_HELD_BY_INACTIVE_OPERATOR`. Reconciliation happens by normal return/check-in.
-6. **Reservation rule:** A reservation blocks issue to a different operator when "now" is within the reservation window, or when issuing would conflict with a same-day/next-shift reservation starting before expected return (conservative). For this slice, G-002 reservation (2026-11-11 06:00-14:00 IST) is shown as upcoming reservation; issue is blocked by default with a warning requiring supervisor/keeper override reason. G-004 has conflicting reservation for B-0102 while currently issued to B-0101 — dashboard flags conflict.
-7. **Undo:** Undo does not delete or edit audit rows. It creates a compensating `REVERSAL` event referencing the original movement. Reversing an issue returns the gauge/stock to prior available state; reversing a return re-applies the issue state. A reversal cannot itself be silently removed; reversing a reversal is disallowed in slice (must perform a new correct action).
-8. **Authority:** Keeper, Supervisor, and Quality can sign in by PIN and operate the window (backup user requirement). Operators never sign in; they are identified by scanned badge. High-risk actions (reservation override / undo) require a signed-in staff actor.
+## Policy calls
 
-## B. Data / identity assumptions
-9. **Scanner normalization:** Input is trimmed, uppercased; spaces/dashes removed for matching key. Item resolves by item ID or serial. Badge resolves by badge ID. Name lookup is case-insensitive contains match over active+inactive operators but issue requires an exact selected operator (inactive operator still blocked from new issue).
-10. **Faded label / forgotten badge:** The single scan box accepts typed code or name. If a name matches multiple operators, user must pick one. If badge forgotten and no unambiguous match, issue is blocked (cannot rely on memory).
-11. **Sample seed:** The provided inventory/people/jobs/history/reservations are seeded exactly on first DB creation. T-104 "1 issued & returned by B-0102" is represented as historical issue+return movements (net 0 out) consistent with current stock 3.
-12. **G-001 has no job:** allowed; displayed as "job not recorded" anomaly for impact trace.
-13. **Statuses:** Gauge statuses used: `available`, `issued`, `sent_for_calibration`, `damaged`. Cutting tools are quantity-tracked (`stock_qty`) with custody rows for open issues.
+1. **Expired gauge versus convenience.** Devraj wins. If calibration is not valid, the gauge cannot be issued. Lakshmi gets a clear message and the attempt is logged as blocked. There is no UI override in this slice.
 
-## C. Operational assumptions
-14. **Single PC / LAN:** Server runs on tool-room PC; other PCs access via browser on LAN IP:port. No internet dependency.
-15. **Power cut recovery:** SQLite WAL + transactional writes; on restart app reopens DB and serves existing data. Docker (optional) uses `restart: unless-stopped`.
-16. **"Today" fixed:** For acceptance/demo consistency, compliance calculations use fixed business date 2026-11-10 IST. Real event timestamps are recorded at action time.
-17. **Shift-end "back or explained":** Dashboard shows all items currently out with operator, since-when, job, and anomaly flags; this is the "explained" list.
-18. **No destructive admin:** No UI/API to delete movements or rewrite seeded history.
+2. **What `calibrated_until` means.** I treat the date as valid through the end of that calendar day in IST. With today fixed to 2026-11-10, G-003 (2026-11-10) is valid today and flagged DUE TODAY. G-001 (2026-11-08) is expired. G-004 (2026-11-11) is due in one day. This avoids blocking same-day legitimate work while still surfacing the risk.
 
-## D. Simplifications (time-boxed)
-19. Session auth is a simple PIN-based server session/token (not production-grade auth). Acceptable for LAN single-PC demo.
-20. No barcode hardware integration beyond keyboard-wedge simulation (same as scan box + Enter).
-21. Reservation override is recorded but the default policy is block; UI may expose override only for supervisor/keeper.
-22. Impact trace is based on recorded movements/jobs in this system, not external MES/ERP.
+3. **Due-within-7-days.** This includes today through 2026-11-17 inclusive. "Due today" is shown separately so it does not get lost in the count.
+
+4. **Expired while out.** G-001 was issued before it expired. I do not rewrite that history. The dashboard flags it as expired-while-out, and the impact trace shows the jobs and movements involved. Returning it is a normal explicit action.
+
+5. **Inactive or after-exit holder.** G-003 was issued to Karthik after he left. I keep the movement and custody data as evidence, then surface both anomalies on the dashboard. Reconciliation happens through a normal return or an explicit correction later, never a silent edit.
+
+6. **Reservations.** A reservation for someone else blocks the issue while active and during the 24 hours before it starts. This is stricter than "warn only" because a promised first-piece gauge should not be taken by mistake. Keeper and supervisor can override through the API with a reason; the UI supports create and cancel instead.
+
+7. **Undo.** Undo is a compensating event, not an edit. The original movement stays visible. The reversal carries the reason, actor and timestamp. Reversing a reversal is not allowed in this slice.
+
+8. **Who can operate the window.** Lakshmi, Ramesh and Devraj sign in with PINs. Operators never log in; the badge is their identity. This covers Ramesh's backup-user requirement.
+
+## Data and identity calls
+
+9. **Scanner input.** Codes are trimmed, uppercased and compared without spaces or dashes. Item IDs and serials both resolve. Badges and job IDs resolve through the same box.
+
+10. **Faded labels and forgotten badges.** Typed names are searched case-insensitively. If a name matches, the user must pick the exact badge. Inactive operators can be found but cannot receive new issues. If nothing matches, the issue cannot proceed.
+
+11. **Seed data.** The sample inventory, people, jobs, history and reservations are loaded on first run only. `stock_qty` means on-hand stock in the cupboard; quantities in `tool_custody` are separate and shown as outstanding. That is why T-101 can show stock 12 with 2 still out.
+
+12. **G-001 has no job.** That is allowed and shown as a gap in the still-out/impact view.
+
+13. **Statuses.** Gauges use `available`, `issued`, `sent_for_calibration` and `damaged`. Cutting tools use quantity with a minimum threshold.
+
+## Operational calls
+
+14. **Single PC, LAN access.** The host binds all interfaces on port 3000. Other LAN PCs use the host IP. No internet is needed.
+
+15. **Power cuts.** SQLite WAL plus transactions keep writes consistent. Docker was optional; I did not use it, so there is no `docker-compose.yml` to maintain.
+
+16. **Business date.** Compliance uses the fixed date 2026-11-10 IST. Actual user actions get real timestamps. This split keeps the demo repeatable without pretending the sample events happened today.
+
+17. **Shift end.** "Back or explained" is the still-out table with operator, job, issue time and anomaly flags. I added a CSV download so it can be handed off or printed.
+
+18. **No destructive admin.** There is no route to delete movements or rewrite seeded history.
+
+## Simplifications
+
+19. PIN sessions are in-memory tokens. They are fine for this LAN demo and are not a production identity system.
+
+20. The scanner is a keyboard-wedge simulation: one input box plus Enter. No serial-port integration is attempted.
+
+21. Audit tamper evidence is a SHA-256 hash chain over movement rows. It detects accidental or deliberate edits to stored rows; it is not a signed external notary service.
+
+22. No API key is required or used anywhere. Adding one would imply a cloud or AI dependency that the brief forbids.
+
+23. Reservation create/cancel is in the UI, but editing an existing window is not. Cancel and create again instead.
+
+24. Impact trace uses local audit data only. There is no MES or ERP lookup.

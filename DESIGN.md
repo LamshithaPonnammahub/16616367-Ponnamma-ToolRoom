@@ -1,96 +1,133 @@
 # DESIGN — Tool Room Gauge & Cutting-Tool Manager
 
-## 1. Goal and vertical slice (90-minute scope)
-A LAN-only, single-PC web app for Unit-2 tool crib that makes the shift window fast and auditable.
-**Slice delivered:** scan-first issue/return for serialized gauges and counted cutting tools, hard calibration compliance, append-only audit with reversal-based undo, reservation/conflict visibility, compliance/anomaly dashboard, SQLite persistence, and concurrency-safe issue.
+This is the design I used to build the vertical slice. The goal was not to cover every tool-room feature; it was to make the important ones work end to end without slowing down the person at the window.
 
-Out of scope (documented, not built): full user admin UI, SSO, label printing, multi-site sync, photo capture, rich reporting exports.
+## 1. Scope and shape of the slice
+
+The app is a LAN-only, single-PC web tool for Unit-2. One PC hosts it; supervisors and quality open it in a browser on the same network. A USB keyboard-wedge scanner is treated exactly like typing plus Enter.
+
+The slice covers:
+
+- scan-first issue and return,
+- gauge and cutting-tool rules,
+- role sign-in by PIN,
+- append-only audit with reversal-based undo,
+- reservations and conflict checks,
+- compliance dashboard and impact trace,
+- SQLite persistence and restart recovery,
+- hash-chained audit records with verification and export.
+
+Left out on purpose: full user/item admin, SSO, label printing, photo capture, multi-site sync and external MES integration. Those can come later without changing the core model.
 
 ## 2. Architecture
-- **Runtime:** Node.js + Express (single process) serving API + static vanilla HTML/JS UI.
-- **DB:** SQLite (`data/toolroom.db`, WAL mode) for local persistence and restart/power-cut recovery.
-- **Network:** binds `0.0.0.0` on LAN port (default 3000). No cloud services, no runtime AI calls.
-- **Time model:** business "today" is fixed to `2026-11-10` (IST) for deterministic evaluation; timestamps for events use real system time in ISO-8601 with offset when recorded (seeded history keeps given +05:30 timestamps).
 
+I started with Node and Express, but the native SQLite driver crashed on this Windows machine. The working implementation uses Python's standard library only:
+
+```text
+Browser on LAN
+  -> Python http.server (ThreadingHTTPServer)
+  -> JSON API in src/server.py
+  -> validation / policy helpers in src/util.py
+  -> SQLite in data/toolroom.db
+  -> vanilla HTML/CSS/JS in public/
 ```
-Browser (keeper/supervisor/quality PC)
-  -> Express static UI (scan-first single page)
-  -> /api/* JSON endpoints
-      -> service layer (validation, policy, normalization)
-      -> SQLite (transactions, constraints)
-```
+
+There is no package install step and no cloud call. The server binds to `0.0.0.0:3000` by default. The business date is fixed to `2026-11-10` IST so the sample anomalies stay reproducible; real event times still use the machine clock.
 
 ## 3. Data model
-- `users(id, name, role, pin, active, left_at)` — keeper/supervisor/quality have PIN; operators have badge id, no login, `active/left_at`.
-- `items(id, description, type[gauge|cutting_tool], serial, calibrated_until, stock_qty, min_qty, status[available|issued|sent_for_calibration|damaged|retired])`.
-- `jobs(id, machine, part_no)`.
-- `reservations(id, item_id, operator_id, job_id, from_ts, to_ts, status)`.
-- `movements(id PK autoincrement, event_type, item_id, operator_id, actor_user_id, qty, job_id, condition, notes, occurred_at, related_movement_id, reversal_of_id, result, payload_json)` — **append-only audit log**.
-- `gauge_custody(item_id UNIQUE, operator_id, job_id, issued_at, movement_id)` — current open gauge issue (derived helper table for atomicity).
-- `tool_custody(item_id, operator_id, job_id, qty_out, PRIMARY KEY(item_id,operator_id,job_id))` — open cutting-tool quantities.
 
-`movements` is the source of truth for audit. Custody tables are transactional projections for fast "what is out now" queries and atomic guards; they are never hand-edited, only updated by issue/return/reversal transactions.
+- `users` — staff with PINs and operators with badges. Operators have `active` and `left_at`.
+- `items` — gauges and counted cutting tools, with serial, calibration date, stock, minimum and status.
+- `jobs` — job ID, machine and part number.
+- `reservations` — item, operator, job, from/to window and status.
+- `movements` — the append-only audit log. Every attempt, applied or blocked, gets a row.
+- `gauge_custody` — current serialized gauge issue, unique per item.
+- `tool_custody` — counted quantities outstanding per item, operator and job.
+- `action_nonces` — short-lived nonce window for duplicate scanner triggers.
 
-## 4. Key workflows / state
+`movements` is the source of truth. The custody tables are fast transactional projections used for atomic guards and quick "what is out" queries. They are never hand-edited.
+
+For audit integrity, each movement stores `prev_hash` and `entry_hash`. The hash covers the event fields plus the previous hash, so changing an old row breaks the chain. Verification walks the table and reports any mismatch.
+
+## 4. Main flows
+
 ### Scan normalization
-`normalize(code)`: trim, uppercase, collapse spaces, remove non-alphanumerics for matching key. Resolve by exact item ID, serial, operator badge, or known name (case-insensitive). Examples: `G-001`, `g001`, `g 001`, `VC2231`, `vc-2231`, `MM 0412`, `mm0412`, `B-0102`.
 
-### Gauge state machine
-`available -> issued` (issue) -> `available|damaged|sent_for_calibration` (return). 
-`available -> sent_for_calibration` (send out). `sent_for_calibration -> available` (calibrated/returned).
-Rules: cannot issue unless status is available AND calibration valid AND operator active AND no blocking reservation conflict. Expired calibration is a hard block.
+The scan box accepts mixed formats. Codes are trimmed, uppercased and matched with spaces/dashes ignored. `G-001`, `g001` and `G001` all resolve to the same gauge. `VC2231`, `vc-2231`, `MM 0412` and `mm0412` resolve through serial matching. Badges and job IDs work the same way. Typed names return exact matches; the operator must pick the badge before an issue is allowed.
 
-### Cutting tool flow
-Counted stock, not serialized custody. Issue: `stock_qty -= qty` (must remain >=0). Return records disposition split: `good` returns to stock (`stock_qty += good`), `worn_scrapped` removed, `consumed` removed, `still_out` remains outstanding. Partial returns allowed.
+### Gauge issue
 
-## 5. Conflict resolutions (explicit)
-- **Lakshmi vs Devraj (1-day-late gauge):** Devraj wins. Expired/not-valid calibration = **HARD BLOCK** on issue. UI shows clear reason and records a `BLOCKED_ISSUE` audit event (actor, operator, item, reason `CALIBRATION_EXPIRED`). No override path in this slice.
-- **Calibration boundary:** `calibrated_until` is valid through **end of that IST calendar day** (`23:59:59.999+05:30`). On today=2026-11-10: G-003 (`2026-11-10`) is **valid today, due today**; G-001 (`2026-11-08`) is expired; G-004 (`2026-11-11`) is due in 1 day. (Documented assumption.)
-- **Valid when issued, expired while out (G-001):** historical issue remains immutable. Dashboard flags `EXPIRED_WHILE_OUT` and shows impact trace: all jobs/operators/time windows touched by that gauge from movements.
-- **Issued to inactive operator / after exit (G-003/Karthik):** history remains immutable. Dashboard flags `ISSUED_TO_INACTIVE_OPERATOR` and `ISSUED_AFTER_EXIT` (issue time after `left_at`). Requires reconciliation (return/acknowledge) via normal return flow; no history rewrite.
-- **Reservation conflict (G-002/G-004):** issuing a reserved gauge is **blocked** when reservation is active/upcoming-for-next-shift and held for a different operator/job window; shown with reservation details. Supervisor/keeper may proceed only by creating an explicit `RESERVATION_OVERRIDE` event with reason (role-gated) — default is block.
-- **Undo vs tamper-proof audit:** no update/delete of movement rows. Undo creates a new `REVERSAL` movement with `reversal_of_id`, reason, actor, timestamp; the original remains visible with status "reversed". The reversal applies compensating state change in same DB transaction.
-- **Forgotten badge / faded label:** manual typed entry in same scan box; name lookup returns active matches and requires selecting exact badge before issue (no ambiguous name-based issue). If not found, blocked with message.
+A gauge can be issued only when it is available, its calibration is valid, the operator is active, and no reservation blocks the window. Expired calibration is a hard block with no override. `sent_for_calibration` and damaged gauges are also blocked. The actor, operator, job and time are written with the movement.
 
-## 6. Concurrency / double-issue prevention
-- SQLite transaction (`BEGIN IMMEDIATE`) for issue/return/undo.
-- Gauge issue uses atomic guard: `UPDATE items SET status='issued' WHERE id=? AND type='gauge' AND status='available'` and checks `changes()==1`; insert custody row with UNIQUE(item_id); insert movement. Any concurrent/double-trigger attempt fails (0 rows / constraint) and returns a conflict error.
-- Cutting tool issue uses atomic stock guard: `UPDATE items SET stock_qty = stock_qty - ? WHERE id=? AND type='cutting_tool' AND stock_qty >= ?` and checks `changes()==1`.
-- UI disables submit while request in flight; server also rejects duplicate reversal (cannot reverse an already-reversed movement).
-- Idempotency aid: client sends an action nonce; server stores recent nonce for 10s to absorb double Enter.
+### Gauge return
 
-## 7. API surface (minimal)
-- `POST /api/login` {pin} -> role session (simple signed cookie / in-memory token for LAN slice).
-- `POST /api/scan` {code} -> resolves entity (item/operator/job) + normalized code.
-- `POST /api/gauges/issue` {itemId, operatorBadge, jobId?, actorPin/actorId, nonce}
-- `POST /api/gauges/return` {itemId, condition, notes, jobId?, actor}
-- `POST /api/tools/issue` {itemId, operatorBadge, qty, jobId?, actor, nonce}
-- `POST /api/tools/return` {itemId, operatorBadge, qtyGood, qtyWornScrapped, qtyConsumed, jobId?, actor}
-- `POST /api/movements/:id/undo` {reason, actor} -> creates reversal.
-- `GET /api/dashboard` -> alerts (expired, due-within-7, expired-while-out, inactive-operator, reservations, low-stock, blocked attempts, items still out).
-- `GET /api/items`, `GET /api/movements`, `GET /api/impact/:itemId` (jobs/history touched).
+Returns record `intact`, `damaged` or `sent for calibration`, plus notes and optional job. The custody projection is cleared in the same transaction as the movement insert.
+
+### Cutting-tool issue and return
+
+Tools are counted, not serialized. Issue checks available stock, decrements it atomically, and warns at or below the minimum. Return splits the quantity into good, worn/scrapped and consumed. Good stock goes back; worn and consumed do not. Anything not returned stays outstanding under the operator/job custody row.
+
+### Reservations
+
+Reservations can be created and cancelled from the dashboard. A reservation for a different operator blocks issue while active and for 24 hours before it starts. This is conservative on purpose: Ramesh's first-piece gauge should not disappear. Keeper and supervisor can override through the API with a reason, but the normal UI path is create/cancel, not override.
+
+### Undo
+
+Undo never edits or deletes the original row. It appends a `REVERSAL` row with `reversal_of_id`, reason, actor and timestamp, and applies the compensating state change in the same transaction. A reversal cannot itself be reversed.
+
+## 5. Conflict decisions
+
+- **Lakshmi vs Devraj:** Devraj wins. An expired gauge is never issued. The blocked attempt is logged.
+- **Calibration boundary:** `calibrated_until` is valid through the end of that IST day. On 2026-11-10, G-003 is due today but valid; G-001 is expired.
+- **Expired while out:** G-001's history stays untouched. The dashboard flags it and the impact trace shows the jobs/history it touched.
+- **Inactive or after-exit holder:** G-003 history stays untouched. The dashboard flags inactive holder and issue-after-exit anomalies.
+- **Reservation conflict:** blocked by default, with the reservation details shown to the user.
+- **Forgotten badge or faded label:** typed codes and names are supported; ambiguity is resolved by picking the exact badge.
+
+## 6. Concurrency
+
+Two tabs or a double scanner trigger must not create two active issues. Issue and return handlers use `BEGIN IMMEDIATE`, then conditional updates:
+
+- gauge: `UPDATE items SET status='issued' WHERE id=? AND status='available'`, plus a unique custody row;
+- tool: `UPDATE items SET stock_qty=stock_qty-? WHERE id=? AND stock_qty>=?`.
+
+If the conditional update changes zero rows, the second request gets a conflict response and no movement is applied. A 10-second nonce guard absorbs a duplicate Enter before it reaches the deeper check.
+
+## 7. API surface
+
+- `POST /api/login`, `POST /api/logout`, `GET /api/me`
+- `POST /api/scan`
+- `POST /api/gauges/issue`, `POST /api/gauges/return`
+- `POST /api/tools/issue`, `POST /api/tools/return`
+- `POST /api/movements/:id/undo`
+- `POST /api/reservations`, `POST /api/reservations/:id/cancel`
+- `GET /api/items`, `GET /api/operators`, `GET /api/jobs`, `GET /api/reservations`
+- `GET /api/dashboard`, `GET /api/movements`, `GET /api/impact/:itemId`
+- `GET /api/audit/verify`, `GET /api/audit.csv`, `GET /api/stillout.csv`
+- `GET /api/health`
 
 ## 8. UI
-Single page, fast scan-first:
-- top: always-focused scan/input box + mode/context indicator (current operator, current item, action).
-- middle: action panel (Issue / Return / Undo last) with minimal required fields.
-- bottom: dashboard tables (alerts, still out, recent audit). 
-Large readable status colors (red expired/blocked, amber due-soon/reserved, green available). Works in browser over LAN.
 
-## 9. Persistence / restart
-- SQLite DB file on disk; schema created/migrated on startup; seeded only when empty.
-- Docker optional: `docker-compose.yml` mounts `./data` volume, `restart: unless-stopped`.
-- Non-Docker Windows run documented in README (`npm install`, `npm start`).
+Single page, scan-first. The big input stays focused except when the user is filling a specific form. Status colours are simple: red for hard problems, amber for warnings, green for OK.
+
+The lower half of the page is the compliance console: alert cards, calibration and still-out tables, reservation management, low stock, inventory, and the audit trail with undo, chain verification and exports.
+
+## 9. Persistence and restart
+
+SQLite WAL mode is used with transactional writes. The file survives restarts and power cuts. Seed data loads only when the items table is empty, so normal restarts keep the current state. Docker was optional and is not used here; the Windows run steps are in `README.md`.
 
 ## 10. Acceptance mapping
-| Check | How satisfied |
+
+| Check | How it is satisfied |
 |---|---|
-| Expired gauge (G-001) cannot be issued | calibration hard-block + BLOCKED_ISSUE audit |
-| G-003 due today boundary | valid through end of IST day => issuable today, flagged due-today |
-| G-002 no double issue | BEGIN IMMEDIATE + conditional status update + UNIQUE custody |
-| Undo reversal, original remains | append-only movements, reversal_of_id |
-| G-001 expired-while-out/impact | dashboard anomaly + /api/impact trace |
-| G-003 inactive-operator anomaly | issued-after-exit/inactive-holder flags |
-| Scanner accepts G-001,g001,VC2231,mm 0412 | normalize() + serial/ID lookup |
-| Cutting tool partial return split | good/worn/consumed/still-out quantities |
-| Persists across restart | SQLite file + restart policy |
+| Expired G-001 cannot be issued | calibration hard block plus `BLOCKED_ISSUE` audit row |
+| G-003 boundary | valid through end of 2026-11-10 IST, flagged due today |
+| G-002 no double issue | `BEGIN IMMEDIATE`, conditional status update, unique custody, nonce |
+| Undo reversal, original remains | append-only movements with `reversal_of_id` |
+| G-001 expired-while-out/impact | dashboard anomaly and `/api/impact/:itemId` |
+| G-003 inactive/after-exit anomaly | dashboard flags from custody and seeded history |
+| Scan accepts `G-001`, `g001`, `VC2231`, `mm 0412` | normalization and serial lookup |
+| Cutting-tool partial return | good / worn-scrapped / consumed split with outstanding balance |
+| Persists across restart | SQLite file in `data/` |
+| Tamper evidence | hash chain, verify endpoint, CSV export |
+| Shift-end explanation | still-out table and CSV export |

@@ -179,3 +179,54 @@ Timestamp: 2026-12-15
 ```text
 hurry up
 ```
+
+## Entry 9
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+yes as mentioned  we have to humanize the .md so make the content in the human written way
+and think like a senior developer and continue adding attractive features and tell me to add the api key where exctly required
+```
+
+## Entry 10
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+can i use the api key for the feature?? make it outstanding/
+```
+
+## Entry 11
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+sure
+```
+
+## Entry 12
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+make sure every features as mentioned in the rule book used and are working smoothly and additionally think like a senior develop and add the additional features that makes it outstanding
+```
+
+## Entry 13
+
+Timestamp: 2026-12-15
+
+### Raw prompt
+
+```text
+and make the UI attractive as well and make sure that all the highlighted features are working well
+```
