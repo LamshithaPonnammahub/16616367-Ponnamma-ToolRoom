@@ -10,7 +10,7 @@
   <header class="topbar">
     <div>
       <h1>Unit-2 Tool Room</h1>
-      <div class="sub">Gauge & Cutting-Tool Manager · LAN-only · Today (IST): <strong id="todayLabel">2026-11-10</strong></div>
+      <div class="sub">Gauge &amp; Cutting-Tool Manager · <span class="pill">LAN ONLY</span> · Today (IST): <strong id="todayLabel">2026-11-10</strong></div>
     </div>
     <div class="auth">
       <span id="userLabel" class="muted">Not signed in</span>
@@ -22,7 +22,17 @@
 
   <main class="layout">
     <section class="panel scan-panel">
-      <h2>Scan / Type (code + Enter)</h2>
+      <div class="feature-heading scan-heading">
+        <div>
+          <span class="step-chip">01</span>
+          <h2>Scan / Type (code + Enter)</h2>
+        </div>
+        <div class="legend" aria-label="Status colour legend">
+          <span><i class="dot green"></i> OK</span>
+          <span><i class="dot amber"></i> Warning</span>
+          <span><i class="dot red"></i> Blocked</span>
+        </div>
+      </div>
       <p class="muted">USB scanner keyboard-wedge simulation. One box. Examples: <code>G-001</code>, <code>g001</code>, <code>VC2231</code>, <code>mm 0412</code>, <code>B-0101</code>.</p>
       <div class="scan-row">
         <input id="scanInput" class="scan-input" autofocus autocomplete="off" placeholder="Scan badge or item, then Enter..." />
@@ -66,11 +76,29 @@
           <div id="calibrationTable" class="table-wrap"></div>
         </div>
         <div>
-          <h3>Items Still Out / Anomalies</h3>
+          <div class="feature-heading">
+            <h3>Items Still Out / Anomalies</h3>
+            <a class="button-link small" href="/api/stillout.csv" download>Download shift-end CSV</a>
+          </div>
           <div id="stillOutTable" class="table-wrap"></div>
         </div>
       </div>
-      <h3>Reservations</h3>
+      <div class="feature-heading">
+        <h3>Reservations</h3>
+        <button id="toggleReservationFormBtn" class="secondary small">+ New reservation</button>
+      </div>
+      <div id="reservationForm" class="reservation-form hidden">
+        <div><label>Gauge (ID/serial)</label><input id="resItemInput" placeholder="e.g. G-002" /></div>
+        <div><label>Operator badge</label><input id="resOperatorInput" placeholder="e.g. B-0102" /></div>
+        <div><label>Job</label><input id="resJobInput" placeholder="e.g. J-5503" /></div>
+        <div><label>From (IST)</label><input id="resFromInput" placeholder="2026-11-11T06:00:00+05:30" /></div>
+        <div><label>To (IST)</label><input id="resToInput" placeholder="2026-11-11T14:00:00+05:30" /></div>
+        <div><label>Note</label><input id="resNotesInput" placeholder="First-piece inspection" /></div>
+        <div class="form-actions">
+          <button id="createReservationBtn" class="primary">Create reservation</button>
+          <button id="cancelReservationFormBtn" class="secondary">Close</button>
+        </div>
+      </div>
       <div id="reservationsTable" class="table-wrap"></div>
       <h3>Low Stock (Cutting Tools)</h3>
       <div id="lowStockTable" class="table-wrap"></div>
@@ -82,8 +110,17 @@
     </section>
 
     <section class="panel">
-      <h2>Audit Trail (append-only) / Undo</h2>
-      <p class="muted">Undo creates a compensating REVERSAL event. Original record remains visible. Reason required.</p>
+      <div class="feature-heading">
+        <div>
+          <h2>Audit Trail (append-only) / Undo</h2>
+          <p class="muted">Undo creates a compensating REVERSAL event. Original record remains visible. Reason required.</p>
+        </div>
+        <div class="audit-actions">
+          <button id="verifyAuditBtn" class="secondary small">Verify chain</button>
+          <a id="downloadAuditBtn" class="button-link small" href="/api/audit.csv" download>Download CSV</a>
+        </div>
+      </div>
+      <div id="auditVerifyResult" class="verify-result muted">Hash chain not checked yet.</div>
       <div id="auditTable" class="table-wrap"></div>
     </section>
   </main>

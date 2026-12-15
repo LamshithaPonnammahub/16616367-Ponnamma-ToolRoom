@@ -183,6 +183,68 @@ async function undoMovement(id) {
   focusScan();
 }
 
+function toggleReservationForm() {
+  const form = $('reservationForm');
+  const opening = form.classList.contains('hidden');
+  form.classList.toggle('hidden', !opening);
+  if (opening) {
+    if (!$('resFromInput').value) $('resFromInput').value = '2026-11-11T06:00:00+05:30';
+    if (!$('resToInput').value) $('resToInput').value = '2026-11-11T14:00:00+05:30';
+    $('resItemInput').focus();
+  } else {
+    focusScan();
+  }
+}
+
+async function createReservation() {
+  const body = {
+    itemCode: $('resItemInput').value.trim(),
+    operatorCode: $('resOperatorInput').value.trim(),
+    jobId: $('resJobInput').value.trim() || null,
+    fromTs: $('resFromInput').value.trim(),
+    toTs: $('resToInput').value.trim(),
+    notes: $('resNotesInput').value.trim() || null,
+  };
+  if (!body.itemCode || !body.operatorCode || !body.fromTs || !body.toTs) {
+    return showMsg('Reservation needs gauge, badge, from and to times.', 'warn');
+  }
+  try {
+    const d = await api('/api/reservations', { method:'POST', body: JSON.stringify(body) });
+    showMsg(`${d.message} (reservation #${d.reservationId})`, 'ok');
+    $('reservationForm').classList.add('hidden');
+    ['resItemInput','resOperatorInput','resJobInput','resNotesInput'].forEach(id => $(id).value = '');
+    await refreshAll();
+  } catch (e) {
+    const extra = e.data?.conflicts ? `\nConflicts: ${JSON.stringify(e.data.conflicts)}` : '';
+    showMsg(e.message + extra, 'err');
+  }
+  focusScan();
+}
+
+async function cancelReservation(id) {
+  const reason = prompt('Reason for cancelling this reservation (required):');
+  if (!reason) return showMsg('Cancel reason is required.', 'warn');
+  try {
+    const d = await api(`/api/reservations/${id}/cancel`, { method:'POST', body: JSON.stringify({ reason }) });
+    showMsg(d.message, 'ok');
+    await refreshAll();
+  } catch (e) { showMsg(e.message, 'err'); }
+  focusScan();
+}
+
+async function verifyAudit() {
+  try {
+    const d = await api('/api/audit/verify');
+    const el = $('auditVerifyResult');
+    el.className = `verify-result ${d.ok ? 'ok-text' : 'err-text'}`;
+    el.textContent = d.ok
+      ? `Chain verified: ${d.checked} audit rows, no tampering detected.`
+      : `Chain problem: ${d.issues.length} row(s) failed verification. See audit table/API.`;
+    showMsg(el.textContent, d.ok ? 'ok' : 'err');
+  } catch (e) { showMsg(e.message, 'err'); }
+  focusScan();
+}
+
 function table(headers, rowsHtml) {
   return `<table><thead><tr>${headers.map(h=>`<th>${esc(h)}</th>`).join('')}</tr></thead><tbody>${rowsHtml || '<tr><td colspan="'+headers.length+'" class="muted">None</td></tr>'}</tbody></table>`;
 }
@@ -223,8 +285,9 @@ async function loadDashboard() {
   $('stillOutTable').innerHTML = table(['Item','Description','Type/Qty','Operator','Job','Issued at','Flags'], outRows.join(''));
   $('stillOutTable').querySelectorAll('.impactBtn').forEach(btn => btn.addEventListener('click', () => showImpact(btn.dataset.id)));
 
-  const resRows = d.reservations.map(r=>`<tr><td>${esc(r.item_id)}</td><td>${esc(r.item_description)}</td><td>${esc(r.operator_name)} (${esc(r.operator_id)})</td><td>${esc(r.job_id||'')}</td><td>${esc(r.from_ts)}</td><td>${esc(r.to_ts)}</td></tr>`).join('');
-  $('reservationsTable').innerHTML = table(['Item','Description','Reserved for','Job','From','To'], resRows);
+  const resRows = d.reservations.map(r=>`<tr><td>${esc(r.item_id)}</td><td>${esc(r.item_description)}</td><td>${esc(r.operator_name)} (${esc(r.operator_id)})</td><td>${esc(r.job_id||'')}</td><td>${esc(r.from_ts)}</td><td>${esc(r.to_ts)}</td><td><span class="badge green">${esc(r.status||'active')}</span> <button class="secondary small cancelResvBtn" data-id="${r.id}" title="Cancel reservation">Cancel</button></td></tr>`).join('');
+  $('reservationsTable').innerHTML = table(['Item','Description','Reserved for','Job','From','To','Status / action'], resRows);
+  $('reservationsTable').querySelectorAll('.cancelResvBtn').forEach(btn => btn.addEventListener('click', () => cancelReservation(btn.dataset.id)));
 
   const lowRows = d.lowStock.map(i=>`<tr><td>${esc(i.id)}</td><td>${esc(i.description)}</td><td>${esc(i.stock_qty)}</td><td>${esc(i.min_qty)}</td><td><span class="badge amber">LOW/AT MIN</span></td></tr>`).join('');
   $('lowStockTable').innerHTML = table(['ID','Description','Stock','Min','Flag'], lowRows);
@@ -245,7 +308,7 @@ async function loadItems() {
 async function loadAudit() {
   const d = await api('/api/movements?limit=60');
   const rows = d.movements.map(m => {
-    const canUndo = m.result === 'APPLIED' && !['REVERSAL','BLOCKED_ISSUE','RESERVATION_OVERRIDE'].includes(m.event_type);
+    const canUndo = m.result === 'APPLIED' && !['REVERSAL','BLOCKED_ISSUE','RESERVATION_OVERRIDE','RESERVATION_CREATE','RESERVATION_CANCEL'].includes(m.event_type);
     const res = m.result === 'BLOCKED' ? '<span class="badge red">BLOCKED</span>' : m.result === 'APPLIED' ? '<span class="badge green">APPLIED</span>' : `<span class="badge gray">${esc(m.result)}</span>`;
     const rev = m.reversal_of_id ? `reverses #${m.reversal_of_id}` : '';
     return `<tr>
@@ -280,6 +343,10 @@ function wire() {
   $('returnGaugeBtn').addEventListener('click', returnGauge);
   $('returnToolBtn').addEventListener('click', returnTool);
   $('refreshBtn').addEventListener('click', async () => { await refreshAll(); showMsg('Refreshed.', 'ok'); focusScan(); });
+  $('toggleReservationFormBtn').addEventListener('click', toggleReservationForm);
+  $('cancelReservationFormBtn').addEventListener('click', toggleReservationForm);
+  $('createReservationBtn').addEventListener('click', createReservation);
+  $('verifyAuditBtn').addEventListener('click', verifyAudit);
   // keep scan focused when clicking around except inputs/buttons that need focus
   document.addEventListener('click', (e) => {
     const tag = (e.target.tagName||'').toLowerCase();

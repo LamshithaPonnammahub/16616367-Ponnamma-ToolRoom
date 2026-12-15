@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import sqlite3
 from pathlib import Path
@@ -66,7 +68,9 @@ def init_schema(conn):
           related_movement_id INTEGER REFERENCES movements(id),
           reversal_of_id INTEGER REFERENCES movements(id),
           result TEXT NOT NULL, -- APPLIED|BLOCKED|REVERSED
-          payload_json TEXT
+          payload_json TEXT,
+          prev_hash TEXT,
+          entry_hash TEXT
         );
         CREATE TABLE IF NOT EXISTS gauge_custody (
           item_id TEXT PRIMARY KEY REFERENCES items(id),
@@ -91,6 +95,66 @@ def init_schema(conn):
         CREATE INDEX IF NOT EXISTS idx_movements_type ON movements(event_type);
         """
     )
+
+
+AUDIT_FIELDS = [
+    "id", "event_type", "item_id", "operator_id", "actor_user_id", "qty", "job_id",
+    "condition", "notes", "occurred_at", "related_movement_id", "reversal_of_id",
+    "result", "payload_json",
+]
+
+
+def ensure_audit_hash_columns(conn):
+    columns = {row["name"] for row in conn.execute("PRAGMA table_info(movements)").fetchall()}
+    if "prev_hash" not in columns:
+        conn.execute("ALTER TABLE movements ADD COLUMN prev_hash TEXT")
+    if "entry_hash" not in columns:
+        conn.execute("ALTER TABLE movements ADD COLUMN entry_hash TEXT")
+
+
+def audit_hash(row, prev_hash):
+    payload = {field: row[field] if field in row.keys() else None for field in AUDIT_FIELDS}
+    payload["prev_hash"] = prev_hash or "GENESIS"
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def backfill_audit_hashes(conn):
+    ensure_audit_hash_columns(conn)
+    rows = conn.execute("SELECT * FROM movements ORDER BY id ASC").fetchall()
+    prev = "GENESIS"
+    for row in rows:
+        current = row["entry_hash"]
+        if not current:
+            current = audit_hash(row, prev)
+            conn.execute("UPDATE movements SET prev_hash=?, entry_hash=? WHERE id=?", (prev, current, row["id"]))
+        prev = current
+
+
+def verify_audit_chain(conn):
+    ensure_audit_hash_columns(conn)
+    rows = conn.execute("SELECT * FROM movements ORDER BY id ASC").fetchall()
+    expected_prev = "GENESIS"
+    issues = []
+    checked = 0
+    for row in rows:
+        if not row["entry_hash"]:
+            issues.append({"id": row["id"], "problem": "missing_hash"})
+            expected_prev = row["entry_hash"] or expected_prev
+            continue
+        calculated = audit_hash(row, expected_prev)
+        if row["prev_hash"] != expected_prev or row["entry_hash"] != calculated:
+            issues.append({
+                "id": row["id"],
+                "problem": "hash_mismatch",
+                "expected_entry_hash": calculated,
+                "stored_entry_hash": row["entry_hash"],
+                "expected_prev_hash": expected_prev,
+                "stored_prev_hash": row["prev_hash"],
+            })
+        expected_prev = row["entry_hash"]
+        checked += 1
+    return {"ok": len(issues) == 0, "checked": checked, "issues": issues}
 
 
 def seed_if_empty(conn):

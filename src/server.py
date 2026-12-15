@@ -7,7 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from db import get_db, init_schema, seed_if_empty, TODAY_IST
+from db import (
+    get_db, init_schema, seed_if_empty, TODAY_IST,
+    audit_hash, backfill_audit_hashes, verify_audit_chain,
+)
 from util import normalize_code, now_iso, today_ist, calibration_status, is_reservation_blocking, safe_json
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -115,12 +118,20 @@ def log_movement(conn, data):
     pj = payload.get("payload_json")
     if pj is not None and not isinstance(pj, str):
         payload["payload_json"] = safe_json(pj)
+    prev_row = conn.execute("SELECT entry_hash FROM movements ORDER BY id DESC LIMIT 1").fetchone()
+    prev_hash = prev_row["entry_hash"] if prev_row and prev_row["entry_hash"] else "GENESIS"
+    payload["prev_hash"] = prev_hash
+    payload["entry_hash"] = None
     cur = conn.execute(
-        """INSERT INTO movements (event_type,item_id,operator_id,actor_user_id,qty,job_id,condition,notes,occurred_at,related_movement_id,reversal_of_id,result,payload_json)
-           VALUES (:event_type,:item_id,:operator_id,:actor_user_id,:qty,:job_id,:condition,:notes,:occurred_at,:related_movement_id,:reversal_of_id,:result,:payload_json)""",
+        """INSERT INTO movements (event_type,item_id,operator_id,actor_user_id,qty,job_id,condition,notes,occurred_at,related_movement_id,reversal_of_id,result,payload_json,prev_hash,entry_hash)
+           VALUES (:event_type,:item_id,:operator_id,:actor_user_id,:qty,:job_id,:condition,:notes,:occurred_at,:related_movement_id,:reversal_of_id,:result,:payload_json,:prev_hash,:entry_hash)""",
         payload,
     )
-    return cur.lastrowid
+    movement_id = cur.lastrowid
+    row = conn.execute("SELECT * FROM movements WHERE id=?", (movement_id,)).fetchone()
+    entry_hash = audit_hash(row, prev_hash)
+    conn.execute("UPDATE movements SET entry_hash=? WHERE id=?", (entry_hash, movement_id))
+    return movement_id
 
 
 def shape_item(conn, item_row):
@@ -466,7 +477,7 @@ def undo_movement(conn, movement_id, body, actor):
         existing_rev = conn.execute("SELECT id FROM movements WHERE reversal_of_id=? AND result='APPLIED'", (movement_id,)).fetchone()
         if existing_rev:
             conn.execute("ROLLBACK"); return 409, {"error": f"Movement {movement_id} already reversed by movement {existing_rev['id']}."}
-        if original["event_type"] in ("REVERSAL", "RESERVATION_OVERRIDE", "BLOCKED_ISSUE"):
+        if original["event_type"] in ("REVERSAL", "RESERVATION_OVERRIDE", "BLOCKED_ISSUE", "RESERVATION_CREATE", "RESERVATION_CANCEL"):
             conn.execute("ROLLBACK"); return 409, {"error": f"Cannot undo event type {original['event_type']}."}
 
         et = original["event_type"]
@@ -529,6 +540,98 @@ def undo_movement(conn, movement_id, body, actor):
     except Exception:
         conn.execute("ROLLBACK")
         raise
+
+def parse_business_timestamp(value):
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Timestamp is required.")
+    raw = raw.replace(" ", "T")
+    parsed = datetime.fromisoformat(raw)
+    if parsed.tzinfo is None:
+        ist = timezone(timedelta(hours=5, minutes=30))
+        parsed = parsed.replace(tzinfo=ist)
+    return parsed
+
+
+def create_reservation(conn, body, actor):
+    item_code = body.get("itemCode")
+    operator_code = body.get("operatorCode")
+    job_id = body.get("jobId")
+    notes = body.get("notes")
+    try:
+        from_dt = parse_business_timestamp(body.get("fromTs"))
+        to_dt = parse_business_timestamp(body.get("toTs"))
+    except Exception as exc:
+        return 400, {"error": f"Invalid from/to timestamp. Use ISO format like 2026-11-11T06:00:00+05:30. Detail: {exc}"}
+    if from_dt >= to_dt:
+        return 400, {"error": "Reservation 'from' time must be before 'to' time."}
+
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        item = get_item_by_code(conn, item_code)
+        operator = get_operator_by_code(conn, operator_code)
+        job = get_job_by_code(conn, job_id) if job_id else None
+        if not item or item["type"] != "gauge":
+            conn.execute("ROLLBACK")
+            return 404, {"error": f"Gauge not found: {item_code}"}
+        if not operator or int(operator["active"]) != 1:
+            conn.execute("ROLLBACK")
+            return 409, {"error": f"Reservation requires an active operator/badge: {operator_code}"}
+        overlapping = []
+        for row in conn.execute("SELECT * FROM reservations WHERE item_id=? AND status='active'", (item["id"],)).fetchall():
+            existing_from = parse_business_timestamp(row["from_ts"])
+            existing_to = parse_business_timestamp(row["to_ts"])
+            if from_dt < existing_to and to_dt > existing_from:
+                overlapping.append(dict(row))
+        if overlapping:
+            conn.execute("ROLLBACK")
+            return 409, {"error": f"Reservation overlaps an existing active reservation for {item['id']}.", "conflicts": overlapping}
+        from_text = from_dt.isoformat(timespec="seconds")
+        to_text = to_dt.isoformat(timespec="seconds")
+        cur = conn.execute(
+            "INSERT INTO reservations (item_id,operator_id,job_id,from_ts,to_ts,status) VALUES (?,?,?,?,?,'active')",
+            (item["id"], operator["id"], job["id"] if job else None, from_text, to_text),
+        )
+        reservation_id = cur.lastrowid
+        log_movement(conn, {
+            "event_type": "RESERVATION_CREATE", "item_id": item["id"], "operator_id": operator["id"],
+            "actor_user_id": actor["userId"], "qty": 1, "job_id": job["id"] if job else None,
+            "notes": notes or f"Reserved {item['id']} for {operator['name']} ({operator['id']})",
+            "occurred_at": now_iso(), "result": "APPLIED",
+            "payload_json": {"reservation_id": reservation_id, "from_ts": from_text, "to_ts": to_text},
+        })
+        conn.execute("COMMIT")
+        return 200, {"ok": True, "reservationId": reservation_id, "message": f"Reserved {item['id']} for {operator['name']} ({operator['id']})."}
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
+
+def cancel_reservation(conn, reservation_id, body, actor):
+    reason = str(body.get("reason") or "").strip() or "Reservation cancelled"
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT * FROM reservations WHERE id=?", (reservation_id,)).fetchone()
+        if not row:
+            conn.execute("ROLLBACK")
+            return 404, {"error": "Reservation not found."}
+        if row["status"] != "active":
+            conn.execute("ROLLBACK")
+            return 409, {"error": f"Reservation is already {row['status']}."}
+        conn.execute("UPDATE reservations SET status='cancelled' WHERE id=?", (reservation_id,))
+        log_movement(conn, {
+            "event_type": "RESERVATION_CANCEL", "item_id": row["item_id"], "operator_id": row["operator_id"],
+            "actor_user_id": actor["userId"], "qty": 1, "job_id": row["job_id"],
+            "notes": f"Cancelled reservation #{reservation_id}: {reason}",
+            "occurred_at": now_iso(), "result": "APPLIED",
+            "payload_json": {"reservation_id": reservation_id, "reason": reason},
+        })
+        conn.execute("COMMIT")
+        return 200, {"ok": True, "message": f"Reservation #{reservation_id} cancelled. Audit entry added."}
+    except Exception:
+        conn.execute("ROLLBACK")
+        raise
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "ToolRoom/1.0"
@@ -612,6 +715,82 @@ class Handler(BaseHTTPRequestHandler):
             with db_lock:
                 data = dashboard_data(conn)
             return json_response(self, 200, data)
+        if path == "/api/audit/verify":
+            with db_lock:
+                result = verify_audit_chain(conn)
+            return json_response(self, 200, result)
+        if path == "/api/audit.csv":
+            with db_lock:
+                rows = rows_to_dicts(conn.execute("""
+                    SELECT m.*, i.description as item_description, u.name as operator_name, a.name as actor_name
+                    FROM movements m
+                    LEFT JOIN items i ON i.id=m.item_id
+                    LEFT JOIN users u ON u.id=m.operator_id
+                    LEFT JOIN users a ON a.id=m.actor_user_id
+                    ORDER BY m.id ASC""").fetchall())
+            import csv
+            import io
+            buf = io.StringIO()
+            writer = csv.DictWriter(buf, fieldnames=[
+                "id", "occurred_at", "event_type", "item_id", "item_description", "operator_id",
+                "operator_name", "actor_user_id", "actor_name", "qty", "job_id", "condition",
+                "notes", "result", "reversal_of_id", "prev_hash", "entry_hash",
+            ])
+            writer.writeheader()
+            for r in rows:
+                writer.writerow({k: r.get(k, "") for k in writer.fieldnames})
+            body = buf.getvalue().encode("utf-8-sig")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="toolroom-audit.csv"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if path == "/api/stillout.csv":
+            import csv
+            import io
+            with db_lock:
+                data = dashboard_data(conn)
+            rows = []
+            for i in data["stillOutGauges"]:
+                custody = i.get("custody") or {}
+                flags = []
+                if int(custody.get("operator_active") or 0) == 0:
+                    flags.append("INACTIVE_HOLDER")
+                if i.get("calibration") and i["calibration"].get("expired"):
+                    flags.append("EXPIRED_WHILE_OUT")
+                if not custody.get("job_id"):
+                    flags.append("NO_JOB")
+                rows.append({
+                    "item_id": i["id"], "description": i["description"], "type": "gauge",
+                    "qty_out": 1, "operator_id": custody.get("operator_id") or "",
+                    "operator_name": custody.get("operator_name") or "",
+                    "job_id": custody.get("job_id") or "", "issued_at": custody.get("issued_at") or "",
+                    "flags": ", ".join(flags) or "OK",
+                })
+            for t in data["stillOutTools"]:
+                rows.append({
+                    "item_id": t["item_id"], "description": t.get("description") or "",
+                    "type": "cutting_tool", "qty_out": t["qty_out"],
+                    "operator_id": t["operator_id"], "operator_name": t.get("operator_name") or "",
+                    "job_id": t.get("job_id") or "", "issued_at": "",
+                    "flags": "INACTIVE_HOLDER" if int(t.get("operator_active") or 0) == 0 else "STILL_OUT",
+                })
+            buf = io.StringIO()
+            fieldnames = ["item_id", "description", "type", "qty_out", "operator_id", "operator_name", "job_id", "issued_at", "flags"]
+            writer = csv.DictWriter(buf, fieldnames=fieldnames)
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(row)
+            body = buf.getvalue().encode("utf-8-sig")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/csv; charset=utf-8")
+            self.send_header("Content-Disposition", 'attachment; filename="toolroom-still-out.csv"')
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         if path.startswith("/api/impact/"):
             item_id = path.split("/api/impact/", 1)[1]
             with db_lock:
@@ -706,6 +885,24 @@ class Handler(BaseHTTPRequestHandler):
                 status, payload = undo_movement(conn, movement_id, body, actor)
             return json_response(self, status, payload)
 
+        if path == "/api/reservations":
+            actor = require_role(self, ["keeper", "supervisor", "quality"])
+            if not actor: return
+            with db_lock:
+                status, payload = create_reservation(conn, body, actor)
+            return json_response(self, status, payload)
+
+        if path.startswith("/api/reservations/") and path.endswith("/cancel"):
+            actor = require_role(self, ["keeper", "supervisor", "quality"])
+            if not actor: return
+            try:
+                reservation_id = int(path.split("/api/reservations/")[1].split("/cancel")[0])
+            except Exception:
+                return json_response(self, 400, {"error": "Invalid reservation id."})
+            with db_lock:
+                status, payload = cancel_reservation(conn, reservation_id, body, actor)
+            return json_response(self, status, payload)
+
         return json_response(self, 404, {"error": "Not found"})
 
 
@@ -714,6 +911,7 @@ def run():
     conn = get_db()
     init_schema(conn)
     seed_if_empty(conn)
+    backfill_audit_hashes(conn)
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     print(f"Tool Room app running on http://{HOST}:{PORT}")
     print(f"LAN access: http://<this-pc-ip>:{PORT}")
