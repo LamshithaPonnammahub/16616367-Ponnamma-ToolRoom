@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Tool Room Gauge & Cutting-Tool Manager</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Unit-2 Tool Room</h1>
+      <div class="sub">Gauge & Cutting-Tool Manager · LAN-only · Today (IST): <strong id="todayLabel">2026-11-10</strong></div>
+    </div>
+    <div class="auth">
+      <span id="userLabel" class="muted">Not signed in</span>
+      <input id="pinInput" type="password" placeholder="PIN (1111/3333/4444)" aria-label="PIN" />
+      <button id="loginBtn">Sign in</button>
+      <button id="logoutBtn" class="secondary">Sign out</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section class="panel scan-panel">
+      <h2>Scan / Type (code + Enter)</h2>
+      <p class="muted">USB scanner keyboard-wedge simulation. One box. Examples: <code>G-001</code>, <code>g001</code>, <code>VC2231</code>, <code>mm 0412</code>, <code>B-0101</code>.</p>
+      <div class="scan-row">
+        <input id="scanInput" class="scan-input" autofocus autocomplete="off" placeholder="Scan badge or item, then Enter..." />
+        <button id="clearScanBtn" class="secondary">Clear</button>
+      </div>
+      <div id="scanResult" class="scan-result muted">Ready.</div>
+      <div class="context-grid">
+        <div><label>Operator (badge)</label><input id="operatorInput" placeholder="Scan/select badge e.g. B-0101" /></div>
+        <div><label>Item (ID/serial)</label><input id="itemInput" placeholder="Scan item e.g. G-002 or MM-0412" /></div>
+        <div><label>Job (optional)</label><input id="jobInput" placeholder="e.g. J-5501" /></div>
+        <div><label>Quantity (tools)</label><input id="qtyInput" type="number" min="1" value="1" /></div>
+      </div>
+      <div class="actions">
+        <button id="issueBtn" class="primary">Issue</button>
+        <button id="returnGaugeBtn">Return Gauge</button>
+        <button id="returnToolBtn">Return Cutting Tool</button>
+        <button id="refreshBtn" class="secondary">Refresh</button>
+      </div>
+      <div class="return-fields">
+        <div><label>Gauge condition</label>
+          <select id="gaugeCondition">
+            <option value="intact">Intact</option>
+            <option value="damaged">Damaged</option>
+            <option value="sent_for_calibration">Sent for calibration</option>
+          </select>
+        </div>
+        <div><label>Tool return: good</label><input id="qtyGood" type="number" min="0" value="0" /></div>
+        <div><label>Worn/scrapped</label><input id="qtyWorn" type="number" min="0" value="0" /></div>
+        <div><label>Consumed</label><input id="qtyConsumed" type="number" min="0" value="0" /></div>
+      </div>
+      <div><label>Notes / reason</label><input id="notesInput" placeholder="Notes (required for undo)" /></div>
+      <div id="actionMsg" class="message"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Compliance & Shift Alerts</h2>
+      <div class="cards" id="alertCards"></div>
+      <div class="split">
+        <div>
+          <h3>Expired / Due for Calibration (7 days)</h3>
+          <div id="calibrationTable" class="table-wrap"></div>
+        </div>
+        <div>
+          <h3>Items Still Out / Anomalies</h3>
+          <div id="stillOutTable" class="table-wrap"></div>
+        </div>
+      </div>
+      <h3>Reservations</h3>
+      <div id="reservationsTable" class="table-wrap"></div>
+      <h3>Low Stock (Cutting Tools)</h3>
+      <div id="lowStockTable" class="table-wrap"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Inventory</h2>
+      <div id="itemsTable" class="table-wrap"></div>
+    </section>
+
+    <section class="panel">
+      <h2>Audit Trail (append-only) / Undo</h2>
+      <p class="muted">Undo creates a compensating REVERSAL event. Original record remains visible. Reason required.</p>
+      <div id="auditTable" class="table-wrap"></div>
+    </section>
+  </main>
+
+  <footer class="footer muted">No cloud. No runtime AI. Local SQLite. Use PIN sign-in (Lakshmi 1111 / Ramesh 3333 / Devraj 4444).</footer>
+  <script src="/app.js"></script>
+</body>
+</html>
