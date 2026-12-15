@@ -36,6 +36,24 @@ function updateAuthUI() {
   });
 }
 
+function applyTheme(theme) {
+  const mode = theme === 'dark' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = mode;
+  try { localStorage.setItem('toolroom-theme', mode); } catch {}
+  const btn = $('themeToggleBtn');
+  if (btn) {
+    const next = mode === 'dark' ? 'light' : 'dark';
+    const label = next === 'dark' ? '🌙 Dark' : '☀ Day';
+    btn.textContent = label;
+    btn.setAttribute('aria-label', `Switch to ${next} mode`);
+    btn.title = `Switch to ${next} mode`;
+  }
+}
+
+function toggleTheme() {
+  applyTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark');
+}
+
 function setUser(user) {
   state.user = user;
   $('userLabel').textContent = user ? `${user.name} (${user.role})` : 'Not signed in';
@@ -402,6 +420,7 @@ function wire() {
   $('createReservationBtn').addEventListener('click', createReservation);
   $('verifyAuditBtn').addEventListener('click', () => verifyAudit());
   $('copyShiftBriefBtn').addEventListener('click', copyShiftBrief);
+  $('themeToggleBtn').addEventListener('click', toggleTheme);
   // keep scan focused when clicking around except inputs/buttons that need focus
   document.addEventListener('click', (e) => {
     const tag = (e.target.tagName||'').toLowerCase();
@@ -411,6 +430,7 @@ function wire() {
 }
 
 (async function init() {
+  applyTheme(document.documentElement.dataset.theme);
   wire();
   await loadMe();
   await refreshAll();
