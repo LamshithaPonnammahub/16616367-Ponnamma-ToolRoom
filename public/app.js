@@ -25,10 +25,22 @@ function showMsg(text, type = 'ok') {
 function focusScan() { $('scanInput').focus(); selectScan(); }
 function selectScan() { const i = $('scanInput'); i.focus(); i.select(); }
 
+function updateAuthUI() {
+  const canAct = !!state.user;
+  const reason = 'Sign in with a staff PIN first';
+  ['issueBtn', 'returnGaugeBtn', 'returnToolBtn', 'toggleReservationFormBtn'].forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.disabled = !canAct;
+    el.title = canAct ? '' : reason;
+  });
+}
+
 function setUser(user) {
   state.user = user;
   $('userLabel').textContent = user ? `${user.name} (${user.role})` : 'Not signed in';
   $('logoutBtn').style.display = user ? '' : 'none';
+  updateAuthUI();
 }
 
 async function login() {
@@ -232,7 +244,8 @@ async function cancelReservation(id) {
   focusScan();
 }
 
-async function verifyAudit() {
+async function verifyAudit(silent = false) {
+  const pill = $('auditStatus');
   try {
     const d = await api('/api/audit/verify');
     const el = $('auditVerifyResult');
@@ -240,7 +253,48 @@ async function verifyAudit() {
     el.textContent = d.ok
       ? `Chain verified: ${d.checked} audit rows, no tampering detected.`
       : `Chain problem: ${d.issues.length} row(s) failed verification. See audit table/API.`;
-    showMsg(el.textContent, d.ok ? 'ok' : 'err');
+    if (pill) {
+      pill.textContent = d.ok ? `AUDIT OK · ${d.checked}` : 'AUDIT ALERT';
+      pill.className = `pill audit-pill ${d.ok ? 'ok' : 'alert'}`;
+    }
+    if (!silent) showMsg(el.textContent, d.ok ? 'ok' : 'err');
+  } catch (e) {
+    if (pill) { pill.textContent = 'AUDIT ALERT'; pill.className = 'pill audit-pill alert'; }
+    if (!silent) showMsg(e.message, 'err');
+  }
+  if (!silent) focusScan();
+}
+
+async function copyShiftBrief() {
+  try {
+    const d = await api('/api/dashboard');
+    const outLines = [`SHIFT HANDOFF — ${d.today} IST`];
+    outLines.push(`Still out: ${d.stillOutGauges.length} gauge(s), ${d.stillOutTools.length} tool issue(s)`);
+    d.stillOutGauges.forEach(i => {
+      const c = i.custody || {};
+      const flags = [i.calibration?.expired ? 'EXPIRED WHILE OUT' : '', Number(c.operator_active) === 0 ? 'INACTIVE HOLDER' : '', !c.job_id ? 'NO JOB' : ''].filter(Boolean).join(', ');
+      outLines.push(`  ${i.id} — ${c.operator_name || '?'} (${c.operator_id || '?'}) job=${c.job_id || 'none'} since=${c.issued_at || '?'}${flags ? ` [${flags}]` : ''}`);
+    });
+    d.stillOutTools.forEach(t => outLines.push(`  ${t.item_id} x${t.qty_out} — ${t.operator_name} (${t.operator_id}) job=${t.job_id || 'none'}`));
+    outLines.push(`Expired: ${d.expiredGauges.map(i => i.id).join(', ') || 'none'}`);
+    outLines.push(`Due within 7 days: ${d.dueSoon.map(i => `${i.id}(${i.calibrated_until})`).join(', ') || 'none'}`);
+    outLines.push(`Blocked attempts: ${d.blocked.length} | Low stock: ${d.lowStock.map(i => i.id).join(', ') || 'none'}`);
+    outLines.push(`Active reservations: ${d.reservations.map(r => `${r.item_id}→${r.operator_id} ${r.from_ts}`).join('; ') || 'none'}`);
+    const text = outLines.join('\n');
+    try {
+      await navigator.clipboard.writeText(text);
+      showMsg(`Shift brief copied (${outLines.length} lines).`, 'ok');
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(ta);
+      showMsg(copied ? `Shift brief copied (${outLines.length} lines).` : text, copied ? 'ok' : 'warn');
+    }
   } catch (e) { showMsg(e.message, 'err'); }
   focusScan();
 }
@@ -285,7 +339,7 @@ async function loadDashboard() {
   $('stillOutTable').innerHTML = table(['Item','Description','Type/Qty','Operator','Job','Issued at','Flags'], outRows.join(''));
   $('stillOutTable').querySelectorAll('.impactBtn').forEach(btn => btn.addEventListener('click', () => showImpact(btn.dataset.id)));
 
-  const resRows = d.reservations.map(r=>`<tr><td>${esc(r.item_id)}</td><td>${esc(r.item_description)}</td><td>${esc(r.operator_name)} (${esc(r.operator_id)})</td><td>${esc(r.job_id||'')}</td><td>${esc(r.from_ts)}</td><td>${esc(r.to_ts)}</td><td><span class="badge green">${esc(r.status||'active')}</span> <button class="secondary small cancelResvBtn" data-id="${r.id}" title="Cancel reservation">Cancel</button></td></tr>`).join('');
+  const resRows = d.reservations.map(r=>`<tr><td>${esc(r.item_id)}</td><td>${esc(r.item_description)}</td><td>${esc(r.operator_name)} (${esc(r.operator_id)})</td><td>${esc(r.job_id||'')}</td><td>${esc(r.from_ts)}</td><td>${esc(r.to_ts)}</td><td><span class="badge green">${esc(r.status||'active')}</span> <button class="secondary small cancelResvBtn" data-id="${r.id}" title="${state.user ? 'Cancel reservation' : 'Sign in with a staff PIN first'}" ${state.user ? '' : 'disabled'}>Cancel</button></td></tr>`).join('');
   $('reservationsTable').innerHTML = table(['Item','Description','Reserved for','Job','From','To','Status / action'], resRows);
   $('reservationsTable').querySelectorAll('.cancelResvBtn').forEach(btn => btn.addEventListener('click', () => cancelReservation(btn.dataset.id)));
 
@@ -308,14 +362,14 @@ async function loadItems() {
 async function loadAudit() {
   const d = await api('/api/movements?limit=60');
   const rows = d.movements.map(m => {
-    const canUndo = m.result === 'APPLIED' && !['REVERSAL','BLOCKED_ISSUE','RESERVATION_OVERRIDE','RESERVATION_CREATE','RESERVATION_CANCEL'].includes(m.event_type);
+    const canUndo = !!state.user && m.result === 'APPLIED' && !['REVERSAL','BLOCKED_ISSUE','RESERVATION_OVERRIDE','RESERVATION_CREATE','RESERVATION_CANCEL'].includes(m.event_type);
     const res = m.result === 'BLOCKED' ? '<span class="badge red">BLOCKED</span>' : m.result === 'APPLIED' ? '<span class="badge green">APPLIED</span>' : `<span class="badge gray">${esc(m.result)}</span>`;
     const rev = m.reversal_of_id ? `reverses #${m.reversal_of_id}` : '';
     return `<tr>
       <td>${m.id}</td><td>${esc(m.occurred_at)}</td><td>${esc(m.event_type)}</td><td>${esc(m.item_id||'')}</td><td>${esc(m.operator_name||m.operator_id||'')}</td>
       <td>${esc(m.actor_name||m.actor_user_id||'')}</td><td>${m.qty ?? ''}</td><td>${esc(m.job_id||'')}</td><td>${esc(m.condition||'')}</td><td>${res}</td>
       <td>${esc(m.notes||'')} ${rev?`<span class="badge amber">${esc(rev)}</span>`:''}</td>
-      <td>${canUndo?`<button class="danger undoBtn" data-id="${m.id}">Undo</button>`:''}</td>
+      <td>${canUndo?`<button class="danger undoBtn" data-id="${m.id}">Undo</button>`:(m.result === 'APPLIED' && !state.user ? '<span class="muted">Sign in to undo</span>' : '')}</td>
     </tr>`;
   }).join('');
   $('auditTable').innerHTML = table(['ID','Time','Event','Item','Operator','Actor','Qty','Job','Condition','Result','Notes','Action'], rows);
@@ -346,7 +400,8 @@ function wire() {
   $('toggleReservationFormBtn').addEventListener('click', toggleReservationForm);
   $('cancelReservationFormBtn').addEventListener('click', toggleReservationForm);
   $('createReservationBtn').addEventListener('click', createReservation);
-  $('verifyAuditBtn').addEventListener('click', verifyAudit);
+  $('verifyAuditBtn').addEventListener('click', () => verifyAudit());
+  $('copyShiftBriefBtn').addEventListener('click', copyShiftBrief);
   // keep scan focused when clicking around except inputs/buttons that need focus
   document.addEventListener('click', (e) => {
     const tag = (e.target.tagName||'').toLowerCase();
@@ -359,5 +414,6 @@ function wire() {
   wire();
   await loadMe();
   await refreshAll();
+  await verifyAudit(true);
   focusScan();
 })();

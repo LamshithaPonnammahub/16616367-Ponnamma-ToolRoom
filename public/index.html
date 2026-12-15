@@ -9,8 +9,8 @@
 <body>
   <header class="topbar">
     <div>
-      <h1>Unit-2 Tool Room</h1>
-      <div class="sub">Gauge &amp; Cutting-Tool Manager · <span class="pill">LAN ONLY</span> · Today (IST): <strong id="todayLabel">2026-11-10</strong></div>
+      <h1>Tool Room</h1>
+      <div class="sub">Gauge &amp; Cutting-Tool Manager · <span class="pill">LAN ONLY</span> · <span id="auditStatus" class="pill audit-pill">AUDIT CHECKING…</span> · Today (IST): <strong id="todayLabel">2026-11-10</strong></div>
     </div>
     <div class="auth">
       <span id="userLabel" class="muted">Not signed in</span>
@@ -78,7 +78,10 @@
         <div>
           <div class="feature-heading">
             <h3>Items Still Out / Anomalies</h3>
-            <a class="button-link small" href="/api/stillout.csv" download>Download shift-end CSV</a>
+            <div class="audit-actions">
+              <button id="copyShiftBriefBtn" class="secondary small">Copy shift brief</button>
+              <a class="button-link small" href="/api/stillout.csv" download>Download shift-end CSV</a>
+            </div>
           </div>
           <div id="stillOutTable" class="table-wrap"></div>
         </div>

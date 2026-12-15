@@ -57,6 +57,10 @@ body {
   letter-spacing: 0.08em;
 }
 
+.audit-pill { border-color: rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.12); }
+.audit-pill.ok { color: #bff3d2; border-color: rgba(191, 243, 210, 0.7); }
+.audit-pill.alert { color: #ffd4cf; border-color: rgba(255, 212, 207, 0.75); background: rgba(192, 57, 43, 0.28); }
+
 .auth { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .auth input { width: 180px; }
 .auth .muted { color: rgba(255, 255, 255, 0.82); }
@@ -191,6 +195,7 @@ button, .button-link {
 
 button:hover, .button-link:hover { filter: brightness(1.05); box-shadow: 0 4px 12px rgba(42, 111, 186, 0.22); }
 button:active, .button-link:active { transform: translateY(1px); }
+button:disabled { opacity: 0.48; cursor: not-allowed; filter: grayscale(0.3); box-shadow: none; }
 button.secondary { background: #eef3f7; color: var(--ink); border-color: #b9c7d3; box-shadow: none; }
 button.primary { background: var(--green); border-color: var(--green); box-shadow: 0 2px 6px rgba(11, 138, 66, 0.22); }
 button.danger { background: var(--red); border-color: var(--red); box-shadow: 0 2px 6px rgba(192, 57, 43, 0.20); }
